@@ -1,4 +1,4 @@
-//! Remote thin-client launcher over SSH command stdio.
+//! Remote thin-client launcher with SSH bootstrap and a selectable live transport.
 
 use super::{args::*, process::wait_with_output_timeout, restart_policy::*, shell_quote};
 use std::collections::BTreeMap;
@@ -43,8 +43,21 @@ pub(crate) fn run_remote(remote: RemoteLaunch) -> io::Result<()> {
         &remote.target,
         &session_name,
         remote.keybindings,
+        remote.transport,
+        remote.et_port,
+        remote.tunnel_command.as_deref(),
         remote.live_handoff,
     );
+    if remote.transport == RemoteTransport::Et {
+        #[cfg(unix)]
+        super::et::validate_options(&remote.target, remote.tunnel_command.as_deref())?;
+
+        #[cfg(not(unix))]
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "Eternal Terminal remote transport requires a Unix local client",
+        ));
+    }
     let manage_ssh_config = crate::config::Config::load()
         .config
         .remote
@@ -67,16 +80,39 @@ pub(crate) fn run_remote(remote: RemoteLaunch) -> io::Result<()> {
         require_surface_interest,
     )?;
 
-    let _bridge = SshStdioBridge::start(
-        remote.target,
-        prepared_remote.remote_herdr,
-        local_socket.clone(),
-        session_name,
-        remote_ssh.options(),
-        false,
-    )?;
+    match remote.transport {
+        RemoteTransport::Ssh => {
+            let _bridge = SshStdioBridge::start(
+                remote.target,
+                prepared_remote.remote_herdr,
+                local_socket.clone(),
+                session_name,
+                remote_ssh.options(),
+                false,
+            )?;
 
-    run_client_process(&local_socket, &reattach_command, remote.keybindings)
+            run_client_process(&local_socket, &reattach_command, remote.keybindings)
+        }
+        RemoteTransport::Et => {
+            #[cfg(unix)]
+            {
+                let relay =
+                    start_remote_relay(&remote_ssh, &prepared_remote.remote_herdr, &session_name)?;
+                let _bridge = super::et::EtPortBridge::start(
+                    &remote.target,
+                    remote.et_port,
+                    remote.tunnel_command.as_deref(),
+                    relay.port,
+                    &relay.token,
+                    local_socket.clone(),
+                )?;
+                run_client_process(&local_socket, &reattach_command, remote.keybindings)
+            }
+
+            #[cfg(not(unix))]
+            unreachable!("ET transport is rejected before remote preparation")
+        }
+    }
 }
 
 pub(crate) fn prepare_saved_ssh(target: &str, session_name: &str) -> io::Result<()> {
@@ -1747,11 +1783,59 @@ fn remote_bridge_command(remote_herdr: &RemoteHerdr, session_name: &str) -> Stri
     )
 }
 
+#[cfg(unix)]
+#[derive(Debug, Deserialize)]
+struct RemoteRelayEndpoint {
+    port: u16,
+    token: String,
+}
+
+#[cfg(unix)]
+fn remote_relay_start_command(remote_herdr: &RemoteHerdr, session_name: &str) -> String {
+    remote_session_command(remote_herdr, session_name, "remote-client-relay-start")
+}
+
+#[cfg(unix)]
+fn start_remote_relay(
+    ssh: &RemoteSsh,
+    remote_herdr: &RemoteHerdr,
+    session_name: &str,
+) -> io::Result<RemoteRelayEndpoint> {
+    let command = remote_relay_start_command(remote_herdr, session_name);
+    let output = ssh.sh_output(&command)?;
+    if !output.status.success() {
+        return Err(command_failed(
+            "remote client relay startup failed",
+            &output,
+        ));
+    }
+
+    let endpoint: RemoteRelayEndpoint = serde_json::from_slice(&output.stdout).map_err(|err| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("remote client relay returned invalid startup data: {err}"),
+        )
+    })?;
+    if endpoint.port == 0
+        || endpoint.token.len() != 64
+        || !endpoint.token.bytes().all(|byte| byte.is_ascii_hexdigit())
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "remote client relay returned invalid endpoint credentials",
+        ));
+    }
+    Ok(endpoint)
+}
+
 fn reattach_command(
     program: &str,
     target: &str,
     session_name: &str,
     keybindings: RemoteKeybindings,
+    transport: RemoteTransport,
+    et_port: Option<u16>,
+    tunnel_command: Option<&str>,
     live_handoff: bool,
 ) -> String {
     let program = crate::platform::remote_reattach_program(program);
@@ -1760,6 +1844,18 @@ fn reattach_command(
     if keybindings != RemoteKeybindings::Local {
         command.push_str(" --remote-keybindings ");
         command.push_str(keybindings.as_str());
+    }
+    if transport != RemoteTransport::Ssh {
+        command.push_str(" --remote-transport ");
+        command.push_str(transport.as_str());
+    }
+    if let Some(port) = et_port {
+        command.push_str(" --remote-et-port ");
+        command.push_str(&port.to_string());
+    }
+    if let Some(tunnel_command) = tunnel_command {
+        command.push_str(" --remote-tunnel-command ");
+        command.push_str(&crate::platform::remote_reattach_argument(tunnel_command));
     }
     if live_handoff {
         command.push_str(" --handoff");
@@ -2925,6 +3021,7 @@ mod tests {
         let remote = remote.unwrap();
         assert_eq!(remote.target, "dev");
         assert_eq!(remote.keybindings, RemoteKeybindings::Local);
+        assert_eq!(remote.transport, RemoteTransport::Ssh);
     }
 
     #[test]
@@ -2935,6 +3032,7 @@ mod tests {
         let remote = remote.unwrap();
         assert_eq!(remote.target, "user@host");
         assert_eq!(remote.keybindings, RemoteKeybindings::Local);
+        assert_eq!(remote.transport, RemoteTransport::Ssh);
     }
 
     #[test]
@@ -2963,6 +3061,65 @@ mod tests {
         let (cleaned, remote) = extract_remote_args(&args).unwrap();
         assert_eq!(cleaned, vec!["herdr"]);
         assert_eq!(remote.unwrap().keybindings, RemoteKeybindings::Server);
+    }
+
+    #[test]
+    fn extract_remote_args_accepts_et_transport_options() {
+        let args = vec![
+            "herdr".into(),
+            "--remote=dev".into(),
+            "--remote-transport=et".into(),
+            "--remote-et-port".into(),
+            "22022".into(),
+            "--remote-tunnel-command".into(),
+            "remote-forwarder --host {target} --tunnel {tunnel}".into(),
+        ];
+        let (cleaned, remote) = extract_remote_args(&args).unwrap();
+        assert_eq!(cleaned, vec!["herdr"]);
+        let remote = remote.unwrap();
+        assert_eq!(remote.transport, RemoteTransport::Et);
+        assert_eq!(remote.et_port, Some(22022));
+        assert_eq!(
+            remote.tunnel_command.as_deref(),
+            Some("remote-forwarder --host {target} --tunnel {tunnel}")
+        );
+    }
+
+    #[test]
+    fn extract_remote_args_rejects_et_options_with_ssh_transport() {
+        let args = vec![
+            "herdr".into(),
+            "--remote=dev".into(),
+            "--remote-et-port=22022".into(),
+        ];
+        assert_eq!(
+            extract_remote_args(&args).unwrap_err(),
+            "--remote-et-port requires --remote-transport et"
+        );
+
+        let args = vec![
+            "herdr".into(),
+            "--remote=dev".into(),
+            "--remote-tunnel-command=et -N".into(),
+        ];
+        assert_eq!(
+            extract_remote_args(&args).unwrap_err(),
+            "--remote-tunnel-command requires --remote-transport et"
+        );
+    }
+
+    #[test]
+    fn extract_remote_args_rejects_invalid_et_port() {
+        let args = vec![
+            "herdr".into(),
+            "--remote=dev".into(),
+            "--remote-transport=et".into(),
+            "--remote-et-port=0".into(),
+        ];
+        assert_eq!(
+            extract_remote_args(&args).unwrap_err(),
+            "--remote-et-port must be an integer from 1 to 65535"
+        );
     }
 
     #[test]
@@ -3090,6 +3247,9 @@ mod tests {
                 "user@host",
                 "work",
                 RemoteKeybindings::Local,
+                RemoteTransport::Ssh,
+                None,
+                None,
                 false,
             ),
             "target/release/herdr --remote user@host --session work"
@@ -3100,6 +3260,9 @@ mod tests {
                 "host name",
                 crate::session::DEFAULT_SESSION_NAME,
                 RemoteKeybindings::Local,
+                RemoteTransport::Ssh,
+                None,
+                None,
                 false,
             ),
             "herdr --remote 'host name'"
@@ -3110,6 +3273,9 @@ mod tests {
                 "host",
                 crate::session::DEFAULT_SESSION_NAME,
                 RemoteKeybindings::Server,
+                RemoteTransport::Ssh,
+                None,
+                None,
                 false,
             ),
             "herdr --remote host --remote-keybindings server"
@@ -3120,9 +3286,25 @@ mod tests {
                 "host",
                 crate::session::DEFAULT_SESSION_NAME,
                 RemoteKeybindings::Local,
+                RemoteTransport::Ssh,
+                None,
+                None,
                 true,
             ),
             "herdr --remote host --handoff"
+        );
+        assert_eq!(
+            reattach_command(
+                "herdr",
+                "host",
+                crate::session::DEFAULT_SESSION_NAME,
+                RemoteKeybindings::Local,
+                RemoteTransport::Et,
+                Some(22022),
+                Some("remote-forwarder --host {target} --tunnel {tunnel}"),
+                false,
+            ),
+            "herdr --remote host --remote-transport et --remote-et-port 22022 --remote-tunnel-command 'remote-forwarder --host {target} --tunnel {tunnel}'"
         );
     }
 
@@ -3136,6 +3318,9 @@ mod tests {
                 "host'name",
                 "work'name",
                 RemoteKeybindings::Local,
+                RemoteTransport::Ssh,
+                None,
+                None,
                 false,
             ),
             format!(

@@ -542,6 +542,14 @@ fn main() -> io::Result<()> {
         return remote::run_remote_client_bridge();
     }
 
+    if args.get(1).map(|s| s.as_str()) == Some("remote-client-relay-start") {
+        return remote::start_remote_client_relay();
+    }
+
+    if args.get(1).map(|s| s.as_str()) == Some("remote-client-relay-run") {
+        return remote::run_remote_client_relay();
+    }
+
     if args.get(1).map(|s| s.as_str()) == Some("server") {
         return server::headless::run_server();
     }
@@ -585,7 +593,9 @@ fn main() -> io::Result<()> {
         println!();
         println!("Usage: herdr [options]");
         println!("       herdr --session <name> [options]");
-        println!("       herdr --remote <ssh-target> [--session <name>]");
+        println!(
+            "       herdr --remote <ssh-target> [--session <name>] [--remote-transport <ssh|et>]"
+        );
         println!("       herdr session attach <name>");
         println!("       herdr completion zsh");
         println!("       herdr update [--handoff]");
@@ -678,9 +688,15 @@ fn main() -> io::Result<()> {
         println!();
         println!("Options:");
         println!("  --session <name>    Use or create a named persistent session");
-        println!("  --remote <target>   Attach through SSH to a remote Herdr server");
+        println!("  --remote <target>   Attach to a remote Herdr server");
         println!("  --remote-keybindings <local|server>");
         println!("                      Keybindings for --remote app attach (default: local)");
+        println!("  --remote-transport <ssh|et>");
+        println!("                      Live remote transport (default: ssh)");
+        println!("  --remote-et-port <port>");
+        println!("                      Override the direct etserver port");
+        println!("  --remote-tunnel-command <command>");
+        println!("                      TCP forwarding command template for ET transport");
         println!("  --handoff           Opt into live handoff for update or remote attach");
         println!("  --default-config    Print default configuration and exit");
         println!("  --skill             Print the agent skill file and exit");
@@ -719,6 +735,9 @@ fn main() -> io::Result<()> {
         "--session",
         "--remote",
         "--remote-keybindings",
+        "--remote-transport",
+        "--remote-et-port",
+        "--remote-tunnel-command",
         "--version",
         "-V",
         "--default-config",
@@ -738,6 +757,8 @@ fn main() -> io::Result<()> {
                 "server",
                 "client",
                 "remote-client-bridge",
+                "remote-client-relay-start",
+                "remote-client-relay-run",
                 "update",
                 "status",
                 "config",

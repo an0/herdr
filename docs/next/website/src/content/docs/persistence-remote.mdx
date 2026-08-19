@@ -1,6 +1,6 @@
 ---
 title: Persistence and remote access
-description: Detach from Herdr, reattach later, use named sessions, and connect over SSH.
+description: Detach from Herdr, reattach later, use named sessions, and connect remotely.
 ---
 
 Herdr keeps panes running in a background server. Your terminal client can detach and reconnect later.
@@ -39,16 +39,38 @@ herdr session delete side-project --json
 
 To keep Local and several SSH machines in one Herdr window, see [Connecting machines](/docs/connecting-machines/). That guide covers setup, switching, reconnects, settings, and remote automation. Removing a saved machine only disconnects the client; it does not stop that machine's sessions.
 
-## Remote attach over SSH
+## Remote attach
 
-[How to work with Herdr](/docs/how-to-work/) compares the connection paths. SSH to the server and run `herdr` there for the tmux-style path, use [saved SSH machines](/docs/connecting-machines/) for multi-machine work, or attach through SSH from your local machine:
+[How to work with Herdr](/docs/how-to-work/) compares the connection paths. SSH to the server and run `herdr` there for the tmux-style path, use [saved SSH machines](/docs/connecting-machines/) for multi-machine work, or attach from your local machine:
 
 ```bash
 herdr --remote workbox
 herdr --remote ssh://you@server:2222
 ```
 
-In this mode, the remote server owns the running panes and sends their terminal content and session state over SSH. Your local Herdr draws the UI, including its sidebar, menus, and theme. Because the client runs locally, Herdr can bridge local desktop features such as image clipboard paste into the remote session by copying the image to a remote temp file and pasting that path.
+In this mode, the remote server owns the running panes and sends their terminal content and session state over the selected transport. Your local Herdr draws the UI, including its sidebar, menus, and theme. Because the client runs locally, Herdr can bridge local desktop features such as image clipboard paste into the remote session by copying the image to a remote temp file and pasting that path.
+
+SSH is the default transport. On a Unix local client, use Eternal Terminal for the long-lived bridge when the network drops SSH connections frequently:
+
+```bash
+herdr --remote workbox --remote-transport et
+herdr --remote workbox --remote-transport et --remote-et-port 22022
+```
+
+Herdr still uses SSH for platform detection, binary installation, and remote server startup. It then starts a single-use authenticated loopback TCP relay and carries the live client connection through ET port forwarding. This works with the TCP forwarding available in ET 6.2 and does not require ET 7 Unix-socket forwarding.
+
+SSH bootstrap and ET authenticate independently. On targets where both require interactive verification, a cold attach may prompt once for SSH and once for ET. Herdr reuses one SSH connection for its bootstrap operations, but it cannot share authentication state with an arbitrary ET wrapper.
+
+By default, Herdr runs the `et` executable from `PATH`. `--remote-et-port` is passed to it as `et -p`.
+
+To use another connection tool or wrapper, provide its TCP forwarding command:
+
+```bash
+herdr --remote workbox --remote-transport et \
+  --remote-tunnel-command 'my-et-wrapper {target} -N -t {tunnel}'
+```
+
+The command runs through `/bin/sh -c` inside a private pseudo-terminal. This supports connection wrappers that require a TTY without giving them access to Herdr's terminal input; authentication must already be available without another prompt. Herdr shell-quotes `{target}` and expands `{local_port}`, `{remote_port}`, `{et_port}`, and `{tunnel}`; the last value is `local_port:remote_port`. The same values are available as `HERDR_REMOTE_TARGET`, `HERDR_REMOTE_LOCAL_PORT`, `HERDR_REMOTE_PORT`, `HERDR_REMOTE_ET_PORT`, and `HERDR_REMOTE_TUNNEL`. The command may stay running for the attach or exit successfully after installing a durable forward. It must forward the allocated local TCP port to the allocated TCP port on the remote host's loopback interface.
 
 By default, `herdr --remote` uses your local Herdr keybindings for that attach. This keeps local muscle memory even when the remote server has different config. After editing local keybindings, use the UI's `reload config` action to apply them without detaching. Use `--remote-keybindings server` when you want the remote server config instead. Local custom command keybindings are not sent, because those commands would run on the remote host.
 
@@ -67,9 +89,9 @@ Then attach with:
 herdr --remote workbox
 ```
 
-Remote attach supports Linux, macOS, and Windows local clients connecting to Linux or macOS hosts on x86_64 and aarch64. Herdr checks the remote platform, prefers a compatible `herdr` already on the remote `PATH`, then checks common direct, Homebrew, mise, and Nix profile install paths. Local and remote versions do not need to match once both support the stable endpoint generation. If no compatible binary exists, interactive runs prompt to install one to `~/.local/bin/herdr`; non-interactive runs fail instead of modifying the host. If `~/.local/bin` is not on the remote `PATH`, Herdr warns after install. Windows is not supported as the remote host.
+Remote attach supports Linux, macOS, and Windows local clients connecting to Linux or macOS hosts on x86_64 and aarch64. ET transport currently requires a Unix local client. Herdr checks the remote platform, prefers a compatible `herdr` already on the remote `PATH`, then checks common direct, Homebrew, mise, and Nix profile install paths. Local and remote versions do not need to match once both support the stable endpoint generation. If no compatible binary exists, interactive runs prompt to install one to `~/.local/bin/herdr`; non-interactive runs fail instead of modifying the host. If `~/.local/bin` is not on the remote `PATH`, Herdr warns after install. Windows is not supported as the remote host.
 
-By default, `herdr --remote` runs remote setup and the bridge through a temporary SSH config that includes your SSH config first, then adds fallback keepalive settings. Existing user keepalive settings win. Linux and macOS clients also use a private per-attach control socket for connection reuse; Windows OpenSSH does not. Set `[remote].manage_ssh_config = false` to use plain `ssh` without Herdr's generated config or control socket.
+By default, `herdr --remote` runs remote setup through a temporary SSH config that includes your SSH config first, then adds fallback keepalive settings. Existing user keepalive settings win. The default bridge uses the same SSH setup; `--remote-transport et` replaces only that live bridge. Linux and macOS clients also use a private per-attach control socket for SSH connection reuse; Windows OpenSSH does not. Set `[remote].manage_ssh_config = false` to use plain `ssh` without Herdr's generated config or control socket.
 
 Remote attach uses your normal OpenSSH authentication. If the target uses a passphrase-protected key in a non-interactive shell, script, CI job, or mobile terminal that cannot show the passphrase prompt, load the key into ssh-agent first:
 

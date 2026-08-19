@@ -12,11 +12,21 @@ pub(super) fn command() -> Command {
         .disable_version_flag(true)
         .arg(help_flag())
         .arg(option("session", "NAME").help("Use or create a named persistent session"))
-        .arg(option("remote", "TARGET").help("Attach through SSH to a remote Herdr server"))
+        .arg(option("remote", "TARGET").help("Attach to a remote Herdr server"))
         .arg(
             option("remote-keybindings", "MODE")
                 .value_parser(["local", "server"])
                 .help("Choose local or server keybindings for remote attach"),
+        )
+        .arg(
+            option("remote-transport", "TRANSPORT")
+                .value_parser(["ssh", "et"])
+                .help("Choose SSH or Eternal Terminal for the live remote transport"),
+        )
+        .arg(option("remote-et-port", "PORT").help("Override the direct etserver port"))
+        .arg(
+            option("remote-tunnel-command", "COMMAND")
+                .help("Override the TCP forwarding command for ET transport"),
         )
         .arg(flag("handoff").help("Opt into live handoff for update or remote attach"))
         .arg(flag("default-config").help("Print default configuration and exit"))

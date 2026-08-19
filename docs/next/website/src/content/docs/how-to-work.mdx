@@ -77,7 +77,13 @@ herdr --remote workbox
 herdr --remote ssh://you@server:2222
 ```
 
-The remote server keeps the panes running and sends their terminal content and session state over SSH. Your local Herdr draws the UI using your local theme and presentation settings.
+By default, the remote server sends terminal content and session state over SSH. Your local Herdr draws the UI using your local theme and presentation settings.
+
+For an unreliable network, keep SSH for setup and move the live client stream to Eternal Terminal:
+
+```bash
+herdr --remote workbox --remote-transport et
+```
 
 Use this path when you want the remote session to feel local. The client runs on your machine, so local desktop features such as image clipboard paste can be bridged to the remote server. If you SSH first and run `herdr` on the server, Herdr runs entirely on that server and cannot read your local desktop clipboard.
 
